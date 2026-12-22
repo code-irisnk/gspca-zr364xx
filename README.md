@@ -5,7 +5,10 @@ cameras with a Zoran COACH chip. It replaces the `zr364xx` driver, which was
 removed from the kernel in 2023.
 
 It gives 320x240 at about 19 fps and 160x120 at about 29 fps, as JPEG, with
-automatic or manual exposure. It does not handle the photos on the camera.
+automatic or manual exposure.
+
+For the photos on the camera, see the gphoto2 driver in
+[libgphoto2-coach](libgphoto2-coach/README.md).
 
 Only `0461:0827` is tested, on kernel 7.4.0. The other IDs in `device_table`
 come from the old driver and from the Windows driver.
@@ -45,3 +48,4 @@ v4l2-ctl -d /dev/videoN --set-ctrl=auto_exposure=0    # automatic again
 ## License
 
 GPL-2.0, see [LICENSE](LICENSE). `gspca.h` is a copy from the Linux kernel.
+`libgphoto2-coach/` is LGPL-2.1-or-later.

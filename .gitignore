@@ -10,5 +10,8 @@ Module.symvers
 modules.order
 .tmp_versions/
 
+# gphoto2 driver build
+/libgphoto2-coach/build/
+
 # Local tooling
 .remember/

@@ -1,0 +1,10 @@
+# Lets the logged-in user open cameras with a Zoran COACH chip without root.
+# ID_GPHOTO2 is not set on purpose: the file manager would then mount the
+# camera on every plug-in and take it away from the video driver.
+ACTION=="remove", GOTO="coach_camera_end"
+SUBSYSTEM!="usb", GOTO="coach_camera_end"
+ENV{DEVTYPE}!="usb_device", GOTO="coach_camera_end"
+ATTR{idVendor}=="0461", ATTR{idProduct}=="0827", TAG+="uaccess"
+ATTR{idVendor}=="0461", ATTR{idProduct}=="0823", TAG+="uaccess"
+ATTR{idVendor}=="06d6", ATTR{idProduct}=="003d", TAG+="uaccess"
+LABEL="coach_camera_end"
