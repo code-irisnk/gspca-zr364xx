@@ -35,6 +35,10 @@ MODULE_LICENSE("GPL");
 /* Init methods. The chip names that they belong to are not known. */
 enum zr_method { METHOD0, METHOD1, METHOD2, METHOD3 };
 
+/* driver_info: the init method, and flags */
+#define ZR_METHOD_MASK	0x0f
+#define ZR_NO_VGA	0x10	/* the camera has no 640x480 mode */
+
 /* Resolution codes, in v4l2_pix_format.priv */
 enum zr_mode { MODE_320x240, MODE_160x120, MODE_640x480 };
 
@@ -104,7 +108,8 @@ static const u8 jpeg_tables[] = {
 struct sd {
 	struct gspca_dev gspca_dev;	/* !! must be the first item */
 
-	struct v4l2_ctrl *brightness;
+	struct v4l2_ctrl *exposure_auto;	/* cluster of 2 */
+	struct v4l2_ctrl *exposure;
 	enum zr_method method;
 	u8 skip;			/* images still to drop */
 	bool in_frame;			/* a header was received */
@@ -119,6 +124,7 @@ struct sd {
 	.colorspace = V4L2_COLORSPACE_JPEG,				\
 	.priv = code }
 
+/* 640x480 must be the last entry, see ZR_NO_VGA */
 static const struct v4l2_pix_format zr_modes[] = {
 	ZR_MODE(160, 120, MODE_160x120),
 	ZR_MODE(320, 240, MODE_320x240),
@@ -211,8 +217,18 @@ static void zr_start_method2(struct gspca_dev *gspca_dev, u8 mode)
 	zr_cmds(gspca_dev, cmds, ARRAY_SIZE(cmds));
 }
 
-static void zr_set_brightness(struct gspca_dev *gspca_dev, s32 val)
+/*
+ * 0x2000 selects automatic exposure and 0x2001 manual exposure. 0x60xx sets
+ * the exposure time in steps of 1/8 EV: t = 8 s / 2^(xx / 8). The formula is
+ * from frame rates measured on a 0461:0827. The zr364xx driver used 0x2001 and
+ * 0x60xx as a brightness control, which disabled the automatic exposure.
+ */
+static void zr_set_exposure(struct gspca_dev *gspca_dev, bool manual, s32 val)
 {
+	if (!manual) {
+		zr_cmd(gspca_dev, 0x2000, NULL, 0);
+		return;
+	}
 	zr_cmd(gspca_dev, 0x2001, NULL, 0);
 	zr_cmd(gspca_dev, 0x6000 + 127 - val, NULL, 0);
 }
@@ -224,10 +240,12 @@ static int sd_config(struct gspca_dev *gspca_dev,
 	struct sd *sd = (struct sd *)gspca_dev;
 	struct cam *cam = &gspca_dev->cam;
 
-	sd->method = id->driver_info;
+	sd->method = id->driver_info & ZR_METHOD_MASK;
 
 	cam->cam_mode = zr_modes;
 	cam->nmodes = ARRAY_SIZE(zr_modes);
+	if (id->driver_info & ZR_NO_VGA)
+		cam->nmodes--;
 	cam->bulk = 1;
 	cam->bulk_size = ZR_BULK_SIZE;
 	cam->bulk_nurbs = 1;
@@ -279,8 +297,13 @@ static int sd_start(struct gspca_dev *gspca_dev)
 		break;
 	}
 
-	/* the core applies the controls before it sets the streaming flag */
-	zr_set_brightness(gspca_dev, v4l2_ctrl_g_ctrl(sd->brightness));
+	/*
+	 * The core applies the controls before it sets the streaming flag, so
+	 * sd_s_ctrl() ignores them. The init sequence selected auto exposure.
+	 */
+	if (v4l2_ctrl_g_ctrl(sd->exposure_auto) == V4L2_EXPOSURE_MANUAL)
+		zr_set_exposure(gspca_dev, true,
+				v4l2_ctrl_g_ctrl(sd->exposure));
 
 	return gspca_dev->usb_err;
 }
@@ -381,6 +404,7 @@ static int sd_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct gspca_dev *gspca_dev =
 		container_of(ctrl->handler, struct gspca_dev, ctrl_handler);
+	struct sd *sd = (struct sd *)gspca_dev;
 
 	gspca_dev->usb_err = 0;
 
@@ -388,8 +412,9 @@ static int sd_s_ctrl(struct v4l2_ctrl *ctrl)
 		return 0;
 
 	switch (ctrl->id) {
-	case V4L2_CID_BRIGHTNESS:
-		zr_set_brightness(gspca_dev, ctrl->val);
+	case V4L2_CID_EXPOSURE_AUTO:
+		zr_set_exposure(gspca_dev, ctrl->val == V4L2_EXPOSURE_MANUAL,
+				sd->exposure->val);
 		break;
 	}
 	return gspca_dev->usb_err;
@@ -405,13 +430,20 @@ static int sd_init_controls(struct gspca_dev *gspca_dev)
 	struct v4l2_ctrl_handler *hdl = &gspca_dev->ctrl_handler;
 
 	gspca_dev->vdev.ctrl_handler = hdl;
-	v4l2_ctrl_handler_init(hdl, 1);
-	sd->brightness = v4l2_ctrl_new_std(hdl, &sd_ctrl_ops,
-					   V4L2_CID_BRIGHTNESS, 0, 127, 1, 64);
+	v4l2_ctrl_handler_init(hdl, 2);
+	sd->exposure_auto = v4l2_ctrl_new_std_menu(hdl, &sd_ctrl_ops,
+						   V4L2_CID_EXPOSURE_AUTO,
+						   V4L2_EXPOSURE_MANUAL, 0,
+						   V4L2_EXPOSURE_AUTO);
+	/* the camera accepts up to 127 (8 s), 104 is approximately 1 s */
+	sd->exposure = v4l2_ctrl_new_std(hdl, &sd_ctrl_ops,
+					 V4L2_CID_EXPOSURE, 0, 104, 1, 64);
 	if (hdl->error) {
 		pr_err("Could not initialize controls\n");
 		return hdl->error;
 	}
+	v4l2_ctrl_auto_cluster(2, &sd->exposure_auto, V4L2_EXPOSURE_MANUAL,
+			       false);
 	return 0;
 }
 
@@ -427,7 +459,10 @@ static const struct sd_desc sd_desc = {
 
 static const struct usb_device_id device_table[] = {
 	/* tested with this driver */
-	{ USB_DEVICE(0x0461, 0x0827), .driver_info = METHOD0 },
+	{ USB_DEVICE(0x0461, 0x0827), .driver_info = METHOD0 | ZR_NO_VGA },
+	/* same Windows driver package as 0461:0827, not tested */
+	{ USB_DEVICE(0x0461, 0x0823), .driver_info = METHOD0 | ZR_NO_VGA },
+	{ USB_DEVICE(0x06d6, 0x003d), .driver_info = METHOD0 | ZR_NO_VGA },
 	/* from the zr364xx driver, not tested with this one */
 	{ USB_DEVICE(0x08ca, 0x0109), .driver_info = METHOD0 },
 	{ USB_DEVICE(0x041e, 0x4024), .driver_info = METHOD0 },
@@ -449,7 +484,6 @@ static const struct usb_device_id device_table[] = {
 	{ USB_DEVICE(0x0a17, 0x004e), .driver_info = METHOD2 },
 	{ USB_DEVICE(0x041e, 0x405d), .driver_info = METHOD2 },
 	{ USB_DEVICE(0x08ca, 0x2102), .driver_info = METHOD3 },
-	{ USB_DEVICE(0x06d6, 0x003d), .driver_info = METHOD0 },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, device_table);
