@@ -10,6 +10,10 @@ automatic or manual exposure.
 For the photos on the camera, see the gphoto2 driver in
 [libgphoto2-coach](libgphoto2-coach/README.md).
 
+![An orange Clawd figure with squinting eyes](docs/clawd.jpg)
+
+Taken with the PowerC@m 910Z and gphoto2.
+
 Only `0461:0827` is tested, on kernel 7.4.0. The other IDs in `device_table`
 come from the old driver and from the Windows driver.
 
